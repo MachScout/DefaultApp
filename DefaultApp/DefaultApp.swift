@@ -36,17 +36,19 @@ private struct DefaultAppCommands: Commands {
         CommandGroup(replacing: .toolbar) {
             Button("General") { store.selectTab(.general) }
                 .keyboardShortcut("1", modifiers: .command)
-            Button("My Handlers") { store.selectTab(.myHandlers) }
+            Button("File Types") { store.selectTab(.fileTypes) }
                 .keyboardShortcut("2", modifiers: .command)
-            Button("URL Schemes") { store.selectTab(.urlSchemes) }
+            Button("My Handlers") { store.selectTab(.myHandlers) }
                 .keyboardShortcut("3", modifiers: .command)
-            Button("Content Types") { store.selectTab(.contentTypes) }
+            Button("URL Schemes") { store.selectTab(.urlSchemes) }
                 .keyboardShortcut("4", modifiers: .command)
-            Button("Applications") { store.selectTab(.applications) }
+            Button("Content Types") { store.selectTab(.contentTypes) }
                 .keyboardShortcut("5", modifiers: .command)
+            Button("Applications") { store.selectTab(.applications) }
+                .keyboardShortcut("6", modifiers: .command)
             if store.showsDiagnostics {
                 Button("Diagnostics") { store.selectTab(.diagnostics) }
-                    .keyboardShortcut("6", modifiers: .command)
+                    .keyboardShortcut("7", modifiers: .command)
             }
             Divider()
             Picker("Handler Backend", selection: Binding(
@@ -58,6 +60,7 @@ private struct DefaultAppCommands: Commands {
             }
             Toggle("Show Diagnostics", isOn: $store.showsDiagnostics)
             Divider()
+            Toggle("Show All File Types", isOn: $store.showAllFileTypes)
             Menu("Content Type Filters") {
                 Toggle("Show all identifiers", isOn: $store.showAllContentTypes)
                 Toggle("Hide rows without extensions",

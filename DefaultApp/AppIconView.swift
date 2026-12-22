@@ -21,14 +21,22 @@ struct AppIconView: View {
         .frame(width: size, height: size)
         .accessibilityHidden(true)
         .task(id: url) {
-            let key = url.standardizedFileURL.path as NSString
-            if let cached = Self.cache.object(forKey: key) {
-                icon = cached
-            } else {
-                let loaded = NSWorkspace.shared.icon(forFile: url.path)
-                Self.cache.setObject(loaded, forKey: key)
-                icon = loaded
-            }
+            icon = Self.icon(for: url)
         }
+    }
+
+    private static func icon(for url: URL) -> NSImage {
+        let key = url.standardizedFileURL.path as NSString
+        if let cached = cache.object(forKey: key) { return cached }
+        let loaded = NSWorkspace.shared.icon(forFile: url.path)
+        cache.setObject(loaded, forKey: key)
+        return loaded
+    }
+
+    /// Menu items ignore SwiftUI frames, so the image itself has to be small.
+    static func menuIcon(for url: URL) -> NSImage {
+        let image = icon(for: url).copy() as! NSImage
+        image.size = NSSize(width: 16, height: 16)
+        return image
     }
 }

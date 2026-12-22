@@ -18,7 +18,7 @@ struct RootView: View {
             .disabled((store.pendingMutation != nil || store.isCreatingAssociation || store.isRestoringOwnedHandlers))
             .padding()
 
-            if showsCatalogChrome {
+            if showsSearchBar {
                 HStack {
                     Button { searchFocused = true } label: {
                         Image(systemName: "magnifyingglass")
@@ -27,7 +27,7 @@ struct RootView: View {
                     .keyboardShortcut("f", modifiers: .command)
                     .accessibilityLabel("Focus search")
                     .help("Search the current tab (⌘F)")
-                    TextField(store.selectedTab == .contentTypes ? "Search identifiers, extensions, or loaded apps" : "Search \(store.selectedTab.title)", text: $store.searchText)
+                    TextField(searchPrompt, text: $store.searchText)
                         .textFieldStyle(.roundedBorder)
                         .focused($searchFocused)
                         .accessibilityLabel("Search \(store.selectedTab.title)")
@@ -38,6 +38,16 @@ struct RootView: View {
                         .buttonStyle(.plain)
                         .accessibilityLabel("Clear search")
                         .help("Clear search")
+                    }
+                    if store.selectedTab == .fileTypes {
+                        Picker("Formats", selection: $store.showAllFileTypes) {
+                            Text("Common").tag(false)
+                            Text("All").tag(true)
+                        }
+                        .pickerStyle(.segmented)
+                        .labelsHidden()
+                        .fixedSize()
+                        .help("List everyday formats or every known one. Search always covers all formats.")
                     }
                     Button { Task { await store.refresh() } } label: {
                         Label("Refresh", systemImage: "arrow.clockwise")
@@ -86,7 +96,7 @@ struct RootView: View {
                         Text(status)
                     }
                     Spacer()
-                    Text(store.backend == .modern ? "Modern API" : "Legacy API")
+                    Text(store.activeBackend == .modern ? "Modern API" : "Legacy API")
                 }
                 .font(.caption)
                 .foregroundStyle(.secondary)
@@ -104,6 +114,7 @@ struct RootView: View {
         }
         .task(id: store.contentTypeDetailID) { await store.refreshSelectedContentType() }
         .task(id: store.applicationDetailID) { await store.refreshSelectedApplication() }
+        .task(id: store.fileTypeIndexRequest) { await store.loadFileTypes() }
         .task(id: store.listQuery) { await store.loadAssociationDefaults() }
         .task(id: store.selectedAssociation) { await store.loadHandlers() }
         .task(id: store.selectedTab) {
@@ -126,7 +137,17 @@ struct RootView: View {
                        set: { store.requestRowSelection($0, in: tab) })
     }
 
-    private var showsCatalogChrome: Bool {
+    private var searchPrompt: String {
+        switch store.selectedTab {
+        case .fileTypes: "Search file types, extensions, or apps"
+        case .contentTypes: "Search identifiers, extensions, or loaded apps"
+        default: "Search \(store.selectedTab.title)"
+        }
+    }
+
+    private var showsSearchBar: Bool { showsCatalogSplit || store.selectedTab == .fileTypes }
+
+    private var showsCatalogSplit: Bool {
         store.selectedTab == .urlSchemes || store.selectedTab == .contentTypes || store.selectedTab == .applications
     }
 
@@ -177,13 +198,17 @@ struct RootView: View {
                     }
                 }
             }
-            .opacity(showsCatalogChrome ? 1 : 0)
-            .disabled(!showsCatalogChrome)
-            .allowsHitTesting(showsCatalogChrome)
-            .accessibilityHidden(!showsCatalogChrome)
+            .opacity(showsCatalogSplit ? 1 : 0)
+            .disabled(!showsCatalogSplit)
+            .allowsHitTesting(showsCatalogSplit)
+            .accessibilityHidden(!showsCatalogSplit)
 
             if store.selectedTab == .general {
                 GeneralSettingsView(store: store)
+            }
+
+            if store.selectedTab == .fileTypes {
+                FileTypesView(store: store)
             }
 
             if store.selectedTab == .myHandlers {
@@ -205,6 +230,9 @@ struct RootView: View {
         guard let snapshot = store.snapshot else { return "Catalog not loaded" }
         switch store.selectedTab {
         case .general: return "General settings"
+        case .fileTypes:
+            let count = store.fileTypeSections.reduce(0) { $0 + $1.rows.count }
+            return "\(count) of \(store.fileTypeIndex?.count ?? 0) file types"
         case .myHandlers: return "\(store.ownedHandlers.count) handlers"
         case .urlSchemes: return "\(store.associationRows.count) of \(snapshot.urlSchemes.count) URL schemes"
         case .contentTypes: return "\(store.associationRows.count) of \(snapshot.contentTypes.count) content types"

@@ -729,7 +729,7 @@ final class AppStoreTests: XCTestCase, @unchecked Sendable {
                 XCTAssertEqual(window.contentLayoutRect.width, size.width, accuracy: 1, "\(tab), empty selection")
                 XCTAssertEqual(window.contentLayoutRect.height, size.height, accuracy: 1, "\(tab), empty selection")
                 switch tab {
-                case .general, .myHandlers: break
+                case .general, .fileTypes, .myHandlers: break
                 case .urlSchemes: store.selectedAssociationID = "example"
                 case .contentTypes: store.selectedAssociationID = longIdentifier
                 case .applications: store.selectedApplicationID = application.id
@@ -2253,6 +2253,108 @@ final class AppStoreTests: XCTestCase, @unchecked Sendable {
                 ContentTypeRecord(identifier: "public.text", localizedDescription: "Plain text"),
             ]
         )
+    }
+}
+
+private struct FixedTypeResolver: PreferredTypeResolving {
+    let types: [String: String]
+    @MainActor func preferredTypes(for filenameExtensions: Set<String>) async -> [String: String] { types }
+}
+
+extension AppStoreTests {
+    @MainActor
+    private func fileTypesStore(_ service: FakeService, userDefaults: UserDefaults? = nil) async -> AppStore {
+        let store = AppStore(service: service, customAssociationStore: MemoryCustomAssociations(),
+                             customTypeRegistrar: TestTypeRegistrar(),
+                             preferredTypeResolver: FixedTypeResolver(types: ["pdf": "com.adobe.pdf", "wdg": "com.example.widget"]),
+                             userDefaults: userDefaults, ownApplication: ownApplication)
+        await store.load()
+        store.selectTab(.fileTypes)
+        await store.loadFileTypes()
+        return store
+    }
+
+    @MainActor
+    private func fileTypeRow(_ store: AppStore, _ association: Association) -> FileTypeRow? {
+        store.fileTypeSections.flatMap(\.rows).first { $0.association == association }
+    }
+
+    @MainActor
+    func testFileTypesLoadCommonDefaultsFirstAndAllWhenSearching() async throws {
+        let pdf = try Association.contentType("com.adobe.pdf")
+        let widget = try Association.contentType("com.example.widget")
+        let service = FakeService(snapshot: sampleSnapshot, defaultApplication: safari)
+        let store = await fileTypesStore(service)
+        store.backend = .legacy
+
+        await store.loadAssociationDefaults()
+        XCTAssertEqual(fileTypeRow(store, pdf)?.defaultHandler, .application(safari))
+        XCTAssertNil(fileTypeRow(store, widget))
+        var calls = await service.recordedCalls()
+        XCTAssertTrue(calls.contains(.defaultApplication(pdf, backend: .modern, role: .all)))
+        XCTAssertFalse(calls.contains(.defaultApplication(widget, backend: .modern, role: .all)))
+
+        let commonQuery = store.listQuery
+        store.searchText = "wdg"
+        XCTAssertNotEqual(store.listQuery, commonQuery)
+        await store.loadAssociationDefaults()
+        XCTAssertEqual(fileTypeRow(store, widget)?.defaultHandler, .application(safari))
+        calls = await service.recordedCalls()
+        XCTAssertFalse(calls.contains { if case .defaultApplication(_, .legacy, _) = $0 { true } else { false } })
+    }
+
+    @MainActor
+    func testChangingFileTypeUsesModernAPIAndShowsObservedDefault() async throws {
+        let pdf = try Association.contentType("com.adobe.pdf")
+        let gate = AsyncGate()
+        let service = FakeService(snapshot: sampleSnapshot, handlerApplications: [safari, firefox],
+                                  defaultApplicationsByAssociation: [pdf: safari], mutationGate: gate)
+        let store = await fileTypesStore(service)
+        store.backend = .legacy
+        await store.loadAssociationDefaults()
+
+        let change = Task { await store.setFileTypeDefault(firefox.reference, for: pdf) }
+        await gate.waitUntilEntered()
+        XCTAssertEqual(store.pendingFileType, pdf)
+        XCTAssertEqual(fileTypeRow(store, pdf)?.defaultHandler, .application(safari))
+        await gate.release()
+        await change.value
+
+        XCTAssertNil(store.pendingFileType)
+        XCTAssertEqual(store.changedFileType, pdf)
+        XCTAssertEqual(fileTypeRow(store, pdf)?.defaultHandler, .application(firefox))
+        let calls = await service.recordedCalls()
+        XCTAssertEqual(calls.filter { if case .setDefault = $0 { true } else { false } },
+                       [.setDefault(firefox.reference, association: pdf, backend: .modern, role: .all)])
+        store.selectTab(.general)
+        XCTAssertNil(store.changedFileType)
+    }
+
+    @MainActor
+    func testFailedFileTypeChangeKeepsDefaultAndReportsError() async throws {
+        let pdf = try Association.contentType("com.adobe.pdf")
+        let service = FakeService(snapshot: sampleSnapshot, defaultApplicationsByAssociation: [pdf: safari],
+                                  mutationError: .handlersUnavailable)
+        let store = await fileTypesStore(service)
+        await store.setFileTypeDefault(firefox.reference, for: pdf)
+        XCTAssertNil(store.pendingFileType)
+        XCTAssertNil(store.changedFileType)
+        XCTAssertNotNil(store.presentedError)
+        XCTAssertEqual(fileTypeRow(store, pdf)?.defaultHandler, .application(safari))
+    }
+
+    @MainActor
+    func testShowAllFileTypesPersists() async throws {
+        let suite = "AppStoreTests.fileTypes.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let service = FakeService(snapshot: sampleSnapshot)
+        let store = await fileTypesStore(service, userDefaults: defaults)
+        XCTAssertFalse(store.showAllFileTypes)
+        store.showAllFileTypes = true
+        let relaunched = await fileTypesStore(service, userDefaults: defaults)
+        XCTAssertTrue(relaunched.showAllFileTypes)
+        XCTAssertNotNil(fileTypeRow(relaunched, try .contentType("com.example.widget")))
     }
 }
 

@@ -26,6 +26,18 @@ and verify system behavior from one place.
 
 Open **General** to review or change the default web browser and email app.
 
+### Choose applications for file types
+
+Open **File Types** to see which application opens each kind of file and pick a
+different one from the menu in its row. **Use DefaultApp as Default** makes
+DefaultApp ask which application to use each time. **Common** lists everyday formats, **All**
+lists every known filename extension, and search always covers all of them.
+
+Extensions share a row when macOS assigns them the same content type. If several
+content types declare one extension, DefaultApp shows and changes only the one
+macOS prefers. Choose **Show in Content Types** in a row's menu to inspect it.
+This tab always uses the Modern API.
+
 ### Inspect URL handlers
 
 Open **URL Schemes** to search registered schemes such as `https`, `mailto`, or
@@ -98,7 +110,7 @@ destination app, reveal a file in Finder, copy its path, or skip it.
 Use **Diagnostics** to inspect the available system data and compare the Modern
 and Legacy backends when a handler result looks incomplete or unexpected.
 
-Use **⌘F** to search, **⌘R** to refresh, and **⌘1–⌘5** to move between sections.
+Use **⌘F** to search, **⌘R** to refresh, and **⌘1–⌘7** to move between sections.
 
 > [!CAUTION]
 > Handler changes take effect system-wide and have no built-in undo. To restore a

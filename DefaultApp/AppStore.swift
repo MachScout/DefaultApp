@@ -53,6 +53,7 @@ extension HandlerService: HandlerServicing {
 final class AppStore: ObservableObject {
     enum Tab: String, CaseIterable, Identifiable, Sendable {
         case general
+        case fileTypes
         case myHandlers
         case urlSchemes
         case contentTypes
@@ -64,6 +65,7 @@ final class AppStore: ObservableObject {
         var title: String {
             switch self {
             case .general: "General"
+            case .fileTypes: "File Types"
             case .myHandlers: "My Handlers"
             case .urlSchemes: "URL Schemes"
             case .contentTypes: "Content Types"
@@ -172,6 +174,16 @@ final class AppStore: ObservableObject {
             applicationRowsCache = nil
         }
     }
+    @Published var showAllFileTypes = false {
+        didSet { fileTypeSectionsCache = nil }
+    }
+    @Published private(set) var fileTypeIndex: FileTypeIndex? {
+        didSet { fileTypeSectionsCache = nil }
+    }
+    /// The file type whose default is being changed.
+    @Published private(set) var pendingFileType: Association?
+    /// The file type changed most recently, until another change or tab switch.
+    @Published private(set) var changedFileType: Association?
     @Published private(set) var isLoading = false
     @Published private(set) var hasAttemptedCatalogLoad = false
     /// The catalog is usable, but dynamic types are still being read in the background.
@@ -184,6 +196,7 @@ final class AppStore: ObservableObject {
         didSet {
             associationRowsCache = nil
             applicationRowsCache = nil
+            fileTypeSectionsCache = nil
         }
     }
     @Published private(set) var isResolvingDefaults = false
@@ -245,6 +258,9 @@ final class AppStore: ObservableObject {
     private var associationRowsCache: (tab: Tab, search: String, rows: [AssociationRow])?
     private var associationIndexes: [Association.Kind: AssociationListIndex] = [:]
     private var applicationRowsCache: (search: String, filters: ApplicationFilters, rows: [ApplicationRecord])?
+    private let preferredTypeResolver: any PreferredTypeResolving
+    private var fileTypeSectionsCache: (search: String, sections: [FileTypeSection])?
+    private var fileTypeIndexRevision: UInt?
     private var applicationsByID: [String: ApplicationRecord] = [:]
     private var contentTypesByID: [String: ContentTypeRecord] = [:]
 
@@ -261,12 +277,16 @@ final class AppStore: ObservableObject {
         let applicationID: String?
         let showAllContentTypes: Bool
         let contentTypeFilters: ContentTypeFilters
+        let listsAllFileTypes: Bool
+        let fileTypeIndexRevision: UInt?
     }
 
     var listQuery: ListQuery {
-        ListQuery(tab: selectedTab, backend: backend, role: effectiveRole, catalogRevision: catalogRevision,
+        ListQuery(tab: selectedTab, backend: activeBackend, role: effectiveRole, catalogRevision: catalogRevision,
                   applicationID: selectedTab == .applications ? selectedApplicationID : nil,
-                  showAllContentTypes: showAllContentTypes, contentTypeFilters: contentTypeFilters)
+                  showAllContentTypes: showAllContentTypes, contentTypeFilters: contentTypeFilters,
+                  listsAllFileTypes: selectedTab == .fileTypes && listsAllFileTypes,
+                  fileTypeIndexRevision: selectedTab == .fileTypes ? fileTypeIndexRevision : nil)
     }
 
     var associationRows: [AssociationRow] {
@@ -276,7 +296,7 @@ final class AppStore: ObservableObject {
         switch selectedTab {
         case .urlSchemes: kind = .urlScheme
         case .contentTypes: kind = .contentType
-        case .general, .myHandlers, .applications, .diagnostics: return []
+        case .general, .fileTypes, .myHandlers, .applications, .diagnostics: return []
         }
         if associationIndexes[kind] == nil { associationIndexes[kind] = AssociationListIndex(snapshot: snapshot, kind: kind, includeNonFileTypes: showAllContentTypes) }
         let filters = kind == .contentType ? contentTypeFilters : ContentTypeFilters()
@@ -326,6 +346,9 @@ final class AppStore: ObservableObject {
         Tab.allCases.filter { showsDiagnostics || $0 != .diagnostics }
     }
 
+    /// Friendly tabs always use the system's current API; the choice of backend is for inspection.
+    var activeBackend: Backend { selectedTab == .fileTypes ? .modern : backend }
+
     private var effectiveRole: HandlerRole { showsRoles ? role : .all }
 
     init(
@@ -333,6 +356,7 @@ final class AppStore: ObservableObject {
         applicationReferenceResolver: any ApplicationReferenceResolving = BundleApplicationReferenceResolver(),
         customAssociationStore: any CustomAssociationPersisting = CustomAssociationFileStore(),
         customTypeRegistrar: any CustomTypeRegistering = CustomTypeRegistrar(),
+        preferredTypeResolver: any PreferredTypeResolving = SystemPreferredTypeResolver(),
         userDefaults: UserDefaults? = nil,
         ownApplication: ApplicationReference = ApplicationReference(url: Bundle.main.bundleURL,
                                                                     bundleIdentifier: Bundle.main.bundleIdentifier)
@@ -341,6 +365,7 @@ final class AppStore: ObservableObject {
         self.applicationReferenceResolver = applicationReferenceResolver
         self.customAssociationStore = customAssociationStore
         self.customTypeRegistrar = customTypeRegistrar
+        self.preferredTypeResolver = preferredTypeResolver
         self.userDefaults = userDefaults
         self.ownApplication = ownApplication
         if let userDefaults {
@@ -352,6 +377,7 @@ final class AppStore: ObservableObject {
             showsDiagnostics = userDefaults.object(forKey: PreferenceKey.showsDiagnostics) as? Bool ?? true
             closesIncomingWindowAfterHandling =
                 userDefaults.object(forKey: PreferenceKey.closesIncomingWindowAfterHandling) as? Bool ?? true
+            showAllFileTypes = userDefaults.bool(forKey: PreferenceKey.showAllFileTypes)
             showAllContentTypes = userDefaults.bool(forKey: PreferenceKey.showAllContentTypes)
             contentTypeFilters = ContentTypeFilters(
                 hideWithoutExtensions: userDefaults.bool(forKey: PreferenceKey.hideContentTypesWithoutExtensions),
@@ -471,6 +497,8 @@ final class AppStore: ObservableObject {
         if !showsRoles {
             role = .all
         }
+        // File Types ignores the backend, so its running lookup must not be superseded.
+        guard selectedTab != .fileTypes else { return }
         invalidateDefaults()
         await loadHandlers()
     }
@@ -546,6 +574,7 @@ final class AppStore: ObservableObject {
         handlerRequestGeneration &+= 1
         handlerLookupState = .unresolved
         presentedError = nil
+        changedFileType = nil
         invalidateDefaults()
     }
 
@@ -560,6 +589,7 @@ final class AppStore: ObservableObject {
         static let backend = "display.backend"
         static let showsDiagnostics = "display.showsDiagnostics"
         static let closesIncomingWindowAfterHandling = "incomingItems.closeAfterHandling"
+        static let showAllFileTypes = "fileTypes.showAll"
         static let showAllContentTypes = "contentTypes.showAllIdentifiers"
         static let hideContentTypesWithoutExtensions = "contentTypes.hideWithoutExtensions"
         static let hideContentTypesWithoutDefaultApplication = "contentTypes.hideWithoutDefaultApplication"
@@ -582,6 +612,10 @@ final class AppStore: ObservableObject {
             .store(in: &preferenceCancellables)
         $closesIncomingWindowAfterHandling.dropFirst().sink { [weak self] value in
             self?.userDefaults?.set(value, forKey: PreferenceKey.closesIncomingWindowAfterHandling)
+        }
+            .store(in: &preferenceCancellables)
+        $showAllFileTypes.dropFirst().sink { [weak self] value in
+            self?.userDefaults?.set(value, forKey: PreferenceKey.showAllFileTypes)
         }
             .store(in: &preferenceCancellables)
         $showAllContentTypes.dropFirst().sink { [weak self] value in
@@ -834,6 +868,7 @@ final class AppStore: ObservableObject {
         switch selectedTab {
         case .urlSchemes: return snapshot.urlSchemes.compactMap { try? .urlScheme($0.identifier) }
         case .contentTypes: return snapshot.contentTypes.filter { showAllContentTypes || $0.isFileType != false }.compactMap { try? .contentType($0.identifier) }
+        case .fileTypes: return fileTypeIndex?.associations(includingUncommon: listsAllFileTypes) ?? []
         case .general, .myHandlers, .applications, .diagnostics: return []
         }
     }
@@ -846,7 +881,7 @@ final class AppStore: ObservableObject {
 
     private func restoreCachedDefaults() {
         let values = Dictionary(uniqueKeysWithValues: defaultCache.compactMap { key, value in
-            key.backend == backend && key.role == effectiveRole ? (key.association, value.state) : nil
+            key.backend == activeBackend && key.role == effectiveRole ? (key.association, value.state) : nil
         })
         if defaultHandlers != values { defaultHandlers = values }
     }
@@ -1066,7 +1101,7 @@ final class AppStore: ObservableObject {
                 let key = LookupKey(association: association, backend: requestedBackend, role: requestedRole)
                 let state = observed.map(DefaultHandlerState.application) ?? DefaultHandlerState.none
                 cacheDefault(state, for: key)
-                if backend == requestedBackend && effectiveRole == requestedRole { publishDefaults([association: state]) }
+                if activeBackend == requestedBackend && effectiveRole == requestedRole { publishDefaults([association: state]) }
             }
             return true
         } catch is CancellationError {
@@ -1261,7 +1296,7 @@ final class AppStore: ObservableObject {
             return try? Association.urlScheme(selectedAssociationID)
         case .contentTypes:
             return try? Association.contentType(selectedAssociationID)
-        case .general, .myHandlers, .applications, .diagnostics:
+        case .general, .fileTypes, .myHandlers, .applications, .diagnostics:
             return nil
         }
     }
@@ -1298,7 +1333,7 @@ final class AppStore: ObservableObject {
             validAssociationIDs = Set(snapshot.urlSchemes.map(\.id))
         case .contentTypes:
             validAssociationIDs = Set(snapshot.contentTypes.map(\.id))
-        case .general, .myHandlers, .applications, .diagnostics:
+        case .general, .fileTypes, .myHandlers, .applications, .diagnostics:
             validAssociationIDs = []
         }
 
@@ -1311,6 +1346,75 @@ final class AppStore: ObservableObject {
            !snapshot.applications.contains(where: { $0.id == selectedApplicationID }) {
             self.selectedApplicationID = nil
         }
+    }
+}
+
+// MARK: - File types
+
+extension AppStore {
+    /// Searching covers every format, so their defaults are needed as well.
+    private var listsAllFileTypes: Bool {
+        showAllFileTypes || !searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
+    /// Changes whenever the visible File Types tab needs a new index.
+    var fileTypeIndexRequest: UInt? { selectedTab == .fileTypes ? catalogRevision : nil }
+
+    var fileTypeSections: [FileTypeSection] {
+        if let cached = fileTypeSectionsCache, cached.search == searchText { return cached.sections }
+        let sections = fileTypeIndex?.sections(defaults: defaultHandlers, search: searchText,
+                                               includingUncommon: showAllFileTypes) ?? []
+        fileTypeSectionsCache = (searchText, sections)
+        return sections
+    }
+
+    func loadFileTypes() async {
+        guard let revision = fileTypeIndexRequest, revision != fileTypeIndexRevision, let snapshot else { return }
+        let types = await preferredTypeResolver.preferredTypes(for: FileTypeIndex.filenameExtensions(in: snapshot))
+        guard !Task.isCancelled, fileTypeIndexRequest == revision else { return }
+        fileTypeIndexRevision = revision
+        fileTypeIndex = FileTypeIndex(snapshot: snapshot, preferredTypes: types)
+    }
+
+    /// Rows ask for this as they appear, so opening the tab does not query every format.
+    func fileTypeApplications(for association: Association) async throws -> [ApplicationRecord] {
+        try await service.applications(capableOf: association, backend: .modern, role: .all)
+    }
+
+    func setFileTypeDefault(_ application: ApplicationReference, for association: Association) async {
+        guard selectedTab == .fileTypes, pendingMutation == nil, !isCreatingAssociation,
+              !isRestoringOwnedHandlers else { return }
+        changedFileType = nil
+        pendingFileType = association
+        defer { pendingFileType = nil }
+        if await assignDefault(application, for: association, using: .modern) {
+            changedFileType = association
+        } else {
+            // macOS can report a failure after changing the default, so show what it uses now.
+            await reloadFileTypeDefault(for: association)
+        }
+    }
+
+    func setFileTypeDefault(at url: URL, for association: Association) async {
+        await setFileTypeDefault(applicationReferenceResolver.reference(forApplicationAt: url), for: association)
+    }
+
+    func reloadFileTypeDefault(for association: Association) async {
+        let key = LookupKey(association: association, backend: .modern, role: .all)
+        lookupVersions[key, default: 0] &+= 1
+        let version = lookupVersions[key]
+        let state: DefaultHandlerState
+        do {
+            state = try await service.defaultApplication(for: association, backend: .modern, role: .all)
+                .map(DefaultHandlerState.application) ?? .none
+        } catch is CancellationError {
+            return
+        } catch {
+            state = .failed(error.localizedDescription)
+        }
+        guard lookupVersions[key] == version else { return }
+        cacheDefault(state, for: key)
+        if selectedTab == .fileTypes { publishDefaults([association: state]) }
     }
 }
 
