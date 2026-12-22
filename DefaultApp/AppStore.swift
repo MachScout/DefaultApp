@@ -5,6 +5,8 @@ import DefaultAppCore
 
 protocol HandlerServicing: Sendable {
     func catalog(forceRefresh: Bool) async throws -> CatalogSnapshot
+    func baseCatalog(forceRefresh: Bool) async throws -> BaseCatalog
+    func loadDynamicTypes() async throws -> CatalogSnapshot
     func refreshedApplicationCatalog(at url: URL) async throws -> CatalogSnapshot?
     func refreshedContentTypeCatalog(_ identifier: String) async throws -> CatalogSnapshot?
     func applications(
@@ -34,6 +36,10 @@ private func matchesOwnHandler(_ application: ApplicationRecord?, ownApplication
 }
 
 extension HandlerServicing {
+    func baseCatalog(forceRefresh: Bool) async throws -> BaseCatalog {
+        BaseCatalog(snapshot: try await catalog(forceRefresh: forceRefresh), needsDynamicTypes: false)
+    }
+    func loadDynamicTypes() async throws -> CatalogSnapshot { try await catalog(forceRefresh: false) }
     func refreshedApplicationCatalog(at url: URL) async throws -> CatalogSnapshot? { nil }
     func refreshedContentTypeCatalog(_ identifier: String) async throws -> CatalogSnapshot? { nil }
 }
@@ -168,6 +174,8 @@ final class AppStore: ObservableObject {
     }
     @Published private(set) var isLoading = false
     @Published private(set) var hasAttemptedCatalogLoad = false
+    /// The catalog is usable, but dynamic types are still being read in the background.
+    @Published private(set) var isLoadingDynamicTypes = false
     @Published private(set) var pendingMutation: ApplicationRecord.ID?
     @Published var presentedError: PresentedError?
 
@@ -201,6 +209,8 @@ final class AppStore: ObservableObject {
     private var ownedHandlersInspectionError: String?
     private var ownedHandlerCandidates: [LookupKey: ApplicationRecord] = [:]
     private var initialCatalogTask: Task<Void, Never>?
+    private(set) var dynamicTypesTask: Task<Void, Never>?
+    private var dynamicTypesGeneration: UInt = 0
     private var customAssociationsLoaded = false
     private var customLoadTask: Task<[CustomAssociation], Error>?
     private var systemSnapshot: CatalogSnapshot?
@@ -375,9 +385,10 @@ final class AppStore: ObservableObject {
 
         let customLoadError = await loadCustomAssociations()
         do {
-            let refreshedSnapshot = try await service.catalog(forceRefresh: forceRefresh)
+            let base = try await service.baseCatalog(forceRefresh: forceRefresh)
             guard catalogRequestGeneration == requestGeneration else { return false }
-            publishSnapshot(refreshedSnapshot)
+            publishSnapshot(base.snapshot)
+            if base.needsDynamicTypes { startLoadingDynamicTypes(since: started) }
             refreshDuration = Date().timeIntervalSince(started)
             if forceRefresh {
                 // Preserve visible values while marking every cached query stale.
@@ -399,6 +410,42 @@ final class AppStore: ObservableObject {
             presentedError = PresentedError(error)
             return false
         }
+    }
+
+    private func startLoadingDynamicTypes(since started: Date) {
+        dynamicTypesGeneration &+= 1
+        let generation = dynamicTypesGeneration
+        dynamicTypesTask?.cancel()
+        isLoadingDynamicTypes = true
+        let service = service
+        dynamicTypesTask = Task { [weak self] in
+            let result: Result<CatalogSnapshot, any Error>
+            do { result = .success(try await service.loadDynamicTypes()) } catch { result = .failure(error) }
+            guard let self, self.dynamicTypesGeneration == generation else { return }
+            self.isLoadingDynamicTypes = false
+            switch result {
+            case .success(let snapshot):
+                await self.finishLoadingDynamicTypes(snapshot, since: started)
+            case .failure(is CancellationError):
+                break
+            case .failure(let error):
+                self.presentedError = PresentedError(error)
+            }
+        }
+    }
+
+    private func finishLoadingDynamicTypes(_ value: CatalogSnapshot, since started: Date) async {
+        // A metadata refresh that finished before this merge must not publish its older snapshot.
+        applicationRequestGeneration &+= 1
+        contentTypeRequestGeneration &+= 1
+        let previousTypes = Set(systemSnapshot?.contentTypes.map(\.identifier) ?? [])
+        publishSnapshot(value)
+        refreshDuration = Date().timeIntervalSince(started)
+        if let snapshot { reconcileSelections(with: snapshot) }
+        // An earlier scan could not have covered types discovered only now.
+        guard value.contentTypes.contains(where: { !previousTypes.contains($0.identifier) }) else { return }
+        hasLoadedOwnedHandlers = false
+        if selectedTab == .myHandlers, !isRestoringOwnedHandlers { await loadOwnedHandlers(forceRefresh: true) }
     }
 
     @discardableResult
@@ -1269,7 +1316,8 @@ final class AppStore: ObservableObject {
 
 extension AppStore {
     var canCreateAssociation: Bool {
-        snapshot != nil && customAssociationsLoaded && !isLoading && !isCreatingAssociation && pendingMutation == nil
+        // Duplicate checks need the complete list, including dynamic types.
+        snapshot != nil && customAssociationsLoaded && !isLoading && !isLoadingDynamicTypes && !isCreatingAssociation && pendingMutation == nil
     }
 
     var customAssociationIDs: Set<Association> { Set(customAssociations.map(\.association)) }

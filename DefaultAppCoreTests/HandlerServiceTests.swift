@@ -114,6 +114,25 @@ final class HandlerServiceTests: XCTestCase, @unchecked Sendable {
         XCTAssertEqual(count, 0)
     }
 
+    func testLookupsProceedWhileDynamicTypesAreDiscovered() async throws {
+        let started = expectation(description: "Discovery started")
+        let release = DispatchSemaphore(value: 0)
+        let catalog = ApplicationCatalog(spi: EmptySPI(),
+                                         dynamicTypeDiscovery: BlockingDiscovery(started: started, release: release))
+        let service = HandlerService(catalog: catalog, modernBackend: ServiceBackend(), legacyBackend: ServiceBackend())
+        let base = try await service.baseCatalog()
+        XCTAssertTrue(base.needsDynamicTypes)
+
+        let discovery = Task { try await service.loadDynamicTypes() }
+        await fulfillment(of: [started], timeout: 5)
+        let application = try await service.defaultApplication(for: .urlScheme("https"))
+        XCTAssertNil(application)
+        release.signal()
+
+        let snapshot = try await discovery.value
+        XCTAssertEqual(snapshot.contentTypes.map(\.identifier), ["dyn.ah62d4rv4ge80425uqk"])
+    }
+
     func testIndependentReadsOverlapWhileOneBackendReadIsSuspended() async throws {
         let entered = expectation(description: "Applications read suspended")
         let secondEntered = expectation(description: "Default read enters concurrently")
@@ -335,6 +354,22 @@ final class HandlerServiceTests: XCTestCase, @unchecked Sendable {
         }
         let count = await catalog.invalidationCount
         XCTAssertEqual(count, 0)
+    }
+}
+
+private struct EmptySPI: PrivateLaunchServicesProviding {
+    func applicationURLs() throws -> [URL] { [] }
+    func schemesAndHandlerURLs() throws -> [(scheme: String, handlerURL: URL)] { [] }
+    func declaredTypeIdentifiers() throws -> [String] { [] }
+}
+
+private struct BlockingDiscovery: DynamicTypeDiscovering, @unchecked Sendable {
+    let started: XCTestExpectation
+    let release: DispatchSemaphore
+    func discover() throws -> [DynamicTypePreference] {
+        started.fulfill()
+        _ = release.wait(timeout: .now() + 5)
+        return [DynamicTypePreference(identifier: "dyn.ah62d4rv4ge80425uqk", filenameExtension: nil)]
     }
 }
 

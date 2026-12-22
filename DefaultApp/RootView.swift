@@ -79,6 +79,9 @@ struct RootView: View {
                     if store.isLoading || store.isCatalogPending || store.isResolvingDefaults {
                         ProgressView().controlSize(.small)
                         Text(store.isLoading || store.isCatalogPending ? "Loading catalog and handlers…" : "Resolving default applications…")
+                    } else if store.isLoadingDynamicTypes {
+                        ProgressView().controlSize(.small)
+                        Text("\(status) · Reading dynamic types…")
                     } else {
                         Text(status)
                     }
@@ -157,7 +160,8 @@ struct RootView: View {
                             AssociationListView(rows: store.associationRows,
                                                 selection: associationSelectionBinding,
                                                 search: store.searchText,
-                                                isLoading: store.isLoading || store.isCatalogPending || store.isResolvingDefaults,
+                                                isLoading: store.isLoading || store.isCatalogPending || store.isResolvingDefaults
+                                                    || store.isLoadingDynamicTypes,
                                                 showsExtensions: store.selectedTab == .contentTypes,
                                                 customAssociations: store.customAssociationIDs,
                                                 sort: $store.associationSort)

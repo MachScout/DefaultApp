@@ -39,6 +39,28 @@ public actor HandlerService {
         return snapshot
     }
 
+    /// Everything except the dynamic types that need the slow Launch Services dump.
+    public func baseCatalog(forceRefresh: Bool = false) async throws -> BaseCatalog {
+        try await acquireOperation()
+        defer { releaseOperation() }
+        try Task.checkCancellation()
+        let base = try await applicationCatalog.loadBaseCatalog(forceRefresh: forceRefresh)
+        index(base.snapshot)
+        return base
+    }
+
+    /// Completes a base catalog. Only merging the result is exclusive, so handler
+    /// lookups and changes keep working during the dump.
+    public func loadDynamicTypes() async throws -> CatalogSnapshot {
+        let discovered = await applicationCatalog.discoverDynamicTypes()
+        try await acquireOperation()
+        defer { releaseOperation() }
+        try Task.checkCancellation()
+        let snapshot = try await applicationCatalog.applyDynamicTypes(discovered)
+        index(snapshot)
+        return snapshot
+    }
+
     public func applications(
         capableOf handling: Association,
         backend: Backend = .modern,

@@ -74,6 +74,13 @@ struct MyHandlersView: View {
                         .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
                     }
 
+                    if store.isLoadingDynamicTypes, !store.isLoadingOwnedHandlers {
+                        HStack(spacing: 8) {
+                            ProgressView().controlSize(.small)
+                            Text("Still checking dynamic content types…").foregroundStyle(.secondary)
+                        }
+                    }
+
                     Button("Restore previous handlers") {
                         Task { await store.restorePreviousHandlers() }
                     }

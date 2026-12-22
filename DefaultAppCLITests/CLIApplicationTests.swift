@@ -22,9 +22,13 @@ final class CLIApplicationTests: XCTestCase, @unchecked Sendable {
                                         expectedSymbolNames: ["_LSCopyAllApplicationURLs"])
         )
         let cases: [([String], FakeCLIService.Call)] = [
-            (["apps"], .catalog(false)),
-            (["app", "test.reader"], .catalog(false)),
-            (["schemes"], .catalog(false)),
+            (["apps"], .baseCatalog(false)),
+            (["app", "test.reader"], .baseCatalog(false)),
+            (["schemes"], .baseCatalog(false)),
+            (["schemes", "--json"], .baseCatalog(false)),
+            // These outputs include dynamic types, so they need the complete catalog.
+            (["apps", "--json"], .catalog(false)),
+            (["app", "test.reader", "--json"], .catalog(false)),
             (["types"], .catalog(false)),
             (["handlers", "scheme", "mailto"], .applications(association, .modern, .all)),
             (["get", "scheme", "mailto"], .defaultApplication(association, .modern, .all)),
@@ -43,7 +47,7 @@ final class CLIApplicationTests: XCTestCase, @unchecked Sendable {
             XCTAssertEqual(status, 0, "Failed arguments: \(arguments)")
             XCTAssertFalse(stdout.isEmpty)
             XCTAssertEqual(stderr, "")
-            XCTAssertEqual(calls, [expectedCall])
+            XCTAssertEqual(calls, [expectedCall], "Wrong calls for: \(arguments)")
         }
     }
 
@@ -131,7 +135,7 @@ final class CLIApplicationTests: XCTestCase, @unchecked Sendable {
         XCTAssertEqual(status, 0)
         let calls = await service.calls
         XCTAssertEqual(calls.count, 2)
-        XCTAssertEqual(calls.first, .catalog(false))
+        XCTAssertEqual(calls.first, .baseCatalog(false))
         guard case let .set(application, association, backend, role) = calls.last else {
             return XCTFail("Expected setter call")
         }
@@ -244,7 +248,7 @@ final class CLIApplicationTests: XCTestCase, @unchecked Sendable {
         let stderr = await sink.stderr
 
         XCTAssertEqual(status, 4)
-        XCTAssertEqual(calls, [.catalog(false)])
+        XCTAssertEqual(calls, [.baseCatalog(false)])
         XCTAssertFalse(stderr.contains("system confirmation"))
     }
 
@@ -329,6 +333,7 @@ private func captureProcess(executableURL: URL, arguments: [String]) throws -> C
 private actor FakeCLIService: CLIHandlerServicing {
     enum Call: Equatable {
         case catalog(Bool)
+        case baseCatalog(Bool)
         case applications(Association, Backend, HandlerRole)
         case defaultApplication(Association, Backend, HandlerRole)
         case set(ApplicationReference, Association, Backend, HandlerRole)
@@ -359,6 +364,12 @@ private actor FakeCLIService: CLIHandlerServicing {
         calls.append(.catalog(forceRefresh))
         if let catalogFailure { throw catalogFailure }
         return snapshot
+    }
+
+    func baseCatalog(forceRefresh: Bool) async throws -> BaseCatalog {
+        calls.append(.baseCatalog(forceRefresh))
+        if let catalogFailure { throw catalogFailure }
+        return BaseCatalog(snapshot: snapshot, needsDynamicTypes: true)
     }
 
     func applications(capableOf association: Association, backend: Backend, role: HandlerRole) async throws -> [ApplicationRecord] {

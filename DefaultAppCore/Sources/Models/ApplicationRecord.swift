@@ -10,14 +10,29 @@ func canonicalApplicationURLIdentity(_ url: URL) -> String {
 public struct ApplicationReference: Hashable, Codable, Identifiable, Sendable {
     public let url: URL
     public let bundleIdentifier: String?
+    /// Stored because lists compare identities thousands of times; derived from `url`, so never encoded.
+    public let id: String
 
-    public var id: String {
-        canonicalApplicationURLIdentity(url)
+    private enum CodingKeys: String, CodingKey {
+        case url, bundleIdentifier
     }
 
     public init(url: URL, bundleIdentifier: String? = nil) {
         self.url = url.standardizedFileURL
         self.bundleIdentifier = bundleIdentifier
+        id = canonicalApplicationURLIdentity(url)
+    }
+
+    fileprivate init(_ record: ApplicationRecord) {
+        url = record.url
+        bundleIdentifier = record.bundleIdentifier
+        id = record.id
+    }
+
+    public init(from decoder: any Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        self.init(url: try container.decode(URL.self, forKey: .url),
+                  bundleIdentifier: try container.decodeIfPresent(String.self, forKey: .bundleIdentifier))
     }
 }
 
@@ -107,14 +122,15 @@ public struct ApplicationRecord: Hashable, Codable, Identifiable, Sendable {
     public let exportedTypeDeclarations: [ContentTypeDeclaration]
     public let importedTypeDeclarations: [ContentTypeDeclaration]
     public let warnings: [String]
+    /// Stored because lists compare identities thousands of times; derived from `url`, so never encoded.
+    public let id: String
 
-    public var id: String {
-        canonicalApplicationURLIdentity(url)
+    private enum CodingKeys: String, CodingKey {
+        case url, bundleIdentifier, displayName, bundleVersion, shortVersion, urlSchemes, documentTypeClaims
+        case exportedTypeDeclarations, importedTypeDeclarations, warnings
     }
 
-    public var reference: ApplicationReference {
-        ApplicationReference(url: url, bundleIdentifier: bundleIdentifier)
-    }
+    public var reference: ApplicationReference { ApplicationReference(self) }
 
     public init(
         url: URL,
@@ -138,5 +154,22 @@ public struct ApplicationRecord: Hashable, Codable, Identifiable, Sendable {
         self.exportedTypeDeclarations = exportedTypeDeclarations
         self.importedTypeDeclarations = importedTypeDeclarations
         self.warnings = warnings
+        id = canonicalApplicationURLIdentity(url)
+    }
+
+    public init(from decoder: any Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        self.init(
+            url: try container.decode(URL.self, forKey: .url),
+            bundleIdentifier: try container.decodeIfPresent(String.self, forKey: .bundleIdentifier),
+            displayName: try container.decode(String.self, forKey: .displayName),
+            bundleVersion: try container.decodeIfPresent(String.self, forKey: .bundleVersion),
+            shortVersion: try container.decodeIfPresent(String.self, forKey: .shortVersion),
+            urlSchemes: try container.decode([URLSchemeDeclaration].self, forKey: .urlSchemes),
+            documentTypeClaims: try container.decode([DocumentTypeClaim].self, forKey: .documentTypeClaims),
+            exportedTypeDeclarations: try container.decode([ContentTypeDeclaration].self, forKey: .exportedTypeDeclarations),
+            importedTypeDeclarations: try container.decode([ContentTypeDeclaration].self, forKey: .importedTypeDeclarations),
+            warnings: try container.decode([String].self, forKey: .warnings)
+        )
     }
 }

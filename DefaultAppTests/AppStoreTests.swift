@@ -384,6 +384,36 @@ final class AppStoreTests: XCTestCase, @unchecked Sendable {
     }
 
     @MainActor
+    func testCatalogIsUsableWhileDynamicTypesLoadInBackground() async throws {
+        let dynamic = ContentTypeRecord(identifier: "dyn.ah62d4rv4ge80425uqk", isDynamic: true)
+        let complete = CatalogSnapshot(contentTypes: [ContentTypeRecord(identifier: "public.text"), dynamic])
+        let base = CatalogSnapshot(contentTypes: [ContentTypeRecord(identifier: "public.text")])
+        let gate = AsyncGate()
+        let service = FakeService(snapshot: base, defaultApplication: ApplicationRecord(
+            url: ownApplication.url, bundleIdentifier: ownApplication.bundleIdentifier, displayName: "DefaultApp"
+        ), dynamicTypesPlan: .init(gate: gate, result: .success(complete)))
+        let store = AppStore(service: service, customAssociationStore: MemoryCustomAssociations(),
+                             customTypeRegistrar: TestTypeRegistrar(), ownApplication: ownApplication)
+        store.selectTab(.myHandlers)
+
+        await store.load()
+        await gate.waitUntilEntered()
+        await store.loadOwnedHandlers()
+        XCTAssertEqual(store.snapshot, base)
+        XCTAssertFalse(store.isLoading)
+        XCTAssertTrue(store.isLoadingDynamicTypes)
+        XCTAssertFalse(store.canCreateAssociation)
+        XCTAssertEqual(store.ownedHandlers.map(\.association.identifier), ["public.text"])
+
+        await gate.release()
+        await store.dynamicTypesTask?.value
+        XCTAssertEqual(store.snapshot, complete)
+        XCTAssertFalse(store.isLoadingDynamicTypes)
+        XCTAssertTrue(store.canCreateAssociation)
+        XCTAssertEqual(store.ownedHandlers.map(\.association.identifier), [dynamic.identifier, "public.text"])
+    }
+
+    @MainActor
     func testMyHandlersRefreshRetriesFailedInitialCatalog() async throws {
         let association = try Association.contentType("app.markedit.markdown")
         let expected = CatalogSnapshot(contentTypes: [ContentTypeRecord(identifier: association.identifier)])
@@ -2336,6 +2366,7 @@ private actor FakeService: HandlerServicing {
     private var mutationPlans: [MutationPlan]
     private var catalogPlans: [LookupPlan<CatalogSnapshot>]
     private let metadataPlan: LookupPlan<CatalogSnapshot>?
+    private let dynamicTypesPlan: LookupPlan<CatalogSnapshot>?
     private var calls: [Call] = []
 
     init(
@@ -2351,7 +2382,8 @@ private actor FakeService: HandlerServicing {
         defaultPlans: [LookupPlan<ApplicationRecord?>] = [],
         mutationPlans: [MutationPlan] = [],
         catalogPlans: [LookupPlan<CatalogSnapshot>] = [],
-        metadataPlan: LookupPlan<CatalogSnapshot>? = nil
+        metadataPlan: LookupPlan<CatalogSnapshot>? = nil,
+        dynamicTypesPlan: LookupPlan<CatalogSnapshot>? = nil
     ) {
         self.snapshot = snapshot
         self.handlerApplications = handlerApplications
@@ -2366,6 +2398,7 @@ private actor FakeService: HandlerServicing {
         self.mutationPlans = mutationPlans
         self.catalogPlans = catalogPlans
         self.metadataPlan = metadataPlan
+        self.dynamicTypesPlan = dynamicTypesPlan
     }
 
     func catalog(forceRefresh: Bool) async throws -> CatalogSnapshot {
@@ -2378,6 +2411,16 @@ private actor FakeService: HandlerServicing {
         await catalogGate?.suspend()
         if let catalogError { throw catalogError }
         return snapshot
+    }
+
+    func baseCatalog(forceRefresh: Bool) async throws -> BaseCatalog {
+        BaseCatalog(snapshot: try await catalog(forceRefresh: forceRefresh), needsDynamicTypes: dynamicTypesPlan != nil)
+    }
+
+    func loadDynamicTypes() async throws -> CatalogSnapshot {
+        guard let dynamicTypesPlan else { return snapshot }
+        await dynamicTypesPlan.gate?.suspend()
+        return try dynamicTypesPlan.result.get()
     }
 
     func applications(

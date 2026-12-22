@@ -1,4 +1,5 @@
 import Foundation
+import UniformTypeIdentifiers
 import XCTest
 @testable import DefaultAppCore
 
@@ -12,6 +13,13 @@ final class DynamicTypeDiscoveryTests: XCTestCase {
             DynamicTypePreference(identifier: "dyn.ah62d4rv4ge80425uqk", filenameExtension: nil),
             DynamicTypePreference(identifier: "dyn.ah62d4rv4ge80e7dxr31086a", filenameExtension: nil)
         ])
+    }
+
+    func testIgnoresBarePrefixAndToleratesInvalidUTF8() {
+        var dump = Data("claimed UTIs: dyn., xdyn.a1-b, dyn".utf8)
+        dump.append(contentsOf: [0xFF, 0x0A])
+        dump.append(Data("name: dyn.zz9".utf8))
+        XCTAssertEqual(DynamicTypeDiscovery.parse(dump).map(\.identifier), ["dyn.a1", "dyn.zz9"])
     }
 
     func testParsesExtensionPreferencesWithoutTreatingDeclaredTypesAsDynamic() throws {
@@ -66,5 +74,51 @@ final class DynamicTypeDiscoveryTests: XCTestCase {
         """
         XCTAssertEqual(DynamicTypeDiscovery.parse(dump).first?.filenameExtension,
                        "defaultapprolexyz123")
+    }
+
+    private func claim(_ bindings: String, flags: String = "doc-type (0000000000000020)",
+                       roles: String = "Viewer (0000000000000002)") -> String {
+        """
+        --------------------------------------------------------------------------------
+        claim id:                   Example (0x1)
+        flags:                      \(flags)
+        roles:                      \(roles)
+        bindings:                   \(bindings)
+
+        """
+    }
+
+    func testTableParserSynthesizesTypesFromClaimTags() throws {
+        let result = try XCTUnwrap(DynamicTypeDiscovery.parseTables(claim(".defaultappclaimxyz123")))
+        let expected = try XCTUnwrap(UTType(filenameExtension: "defaultappclaimxyz123", conformingTo: .data))
+        XCTAssertEqual(result.map(\.identifier), [expected.identifier])
+    }
+
+    func testTableParserUsesPackageConformance() throws {
+        let result = try XCTUnwrap(DynamicTypeDiscovery.parseTables(
+            claim(".defaultappclaimxyz123", flags: "package  doc-type (0000000000000028)")))
+        let expected = try XCTUnwrap(UTType(filenameExtension: "defaultappclaimxyz123", conformingTo: .package))
+        XCTAssertEqual(result.map(\.identifier), [expected.identifier])
+    }
+
+    func testTableParserSkipsClaimsLaunchServicesDoesNotSynthesize() throws {
+        let dump = claim(".defaultappclaimxyz123", flags: "legacy-wildcard  doc-type (0000000000000030)")
+            + claim(".defaultappclaimxyz123", roles: "None (0000000000000001)")
+            + claim("public.text, .defaultappclaimxyz123")
+            + claim(".*, '****'")
+        XCTAssertEqual(DynamicTypeDiscovery.parseTables(dump), [])
+    }
+
+    func testTableParserRejectsUnrecognizedOutput() {
+        XCTAssertNil(DynamicTypeDiscovery.parseTables("unexpected output"))
+    }
+
+    /// The table rules are inferred, so compare them with the complete dump on this machine.
+    func testTableDiscoveryMatchesFullDump() throws {
+        guard #available(macOS 27, *) else { throw XCTSkip("Table filtering is used on macOS 27 and later.") }
+        let tables = try XCTUnwrap(DynamicTypeDiscovery.parseTables(
+            String(decoding: DynamicTypeDiscovery.display(tables: ["Claim", "HandlerPref"]), as: UTF8.self)))
+        let full = DynamicTypeDiscovery.parse(try DynamicTypeDiscovery.display(tables: nil))
+        XCTAssertEqual(Set(tables), Set(full))
     }
 }

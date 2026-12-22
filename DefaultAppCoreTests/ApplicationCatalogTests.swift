@@ -24,6 +24,49 @@ final class ApplicationCatalogTests: XCTestCase, @unchecked Sendable {
         XCTAssertEqual(record.isFileType, true)
     }
 
+    func testBaseCatalogSkipsDiscoveryAndMergingItMatchesTheCompleteCatalog() async throws {
+        let registered = "dyn.ah62d4rv4ge80425uqk"
+        func makeCatalog() -> ApplicationCatalog {
+            ApplicationCatalog(
+                spi: FakeSPI(applications: [sampleURL], typeIdentifiers: ["public.text"]),
+                dynamicTypeDiscovery: FixtureDynamicDiscovery(values: [
+                    DynamicTypePreference(identifier: registered, filenameExtension: nil)
+                ]),
+                infoDictionary: { _ in ["CFBundleDocumentTypes": [["CFBundleTypeExtensions": ["mcpb"]]]] }
+            )
+        }
+        let catalog = makeCatalog()
+
+        let base = try await catalog.loadBaseCatalog(forceRefresh: false)
+        XCTAssertTrue(base.needsDynamicTypes)
+        XCTAssertEqual(base.snapshot.contentTypes.map(\.identifier), ["public.text"])
+        XCTAssertEqual(base.snapshot.applications.first?.documentTypeClaims.first?.contentTypeIdentifiers, [])
+
+        let merged = try await catalog.applyDynamicTypes(await catalog.discoverDynamicTypes())
+        let complete = try await makeCatalog().loadCatalog()
+        XCTAssertEqual(merged, complete)
+        XCTAssertEqual(merged.applications.first?.documentTypeClaims.first?.contentTypeIdentifiers, [registered])
+
+        let cached = try await catalog.loadBaseCatalog(forceRefresh: false)
+        XCTAssertFalse(cached.needsDynamicTypes)
+        // A refresh keeps the known dynamic types visible until the new discovery finishes.
+        let refreshed = try await catalog.loadBaseCatalog(forceRefresh: true)
+        XCTAssertTrue(refreshed.needsDynamicTypes)
+        XCTAssertEqual(refreshed.snapshot, complete)
+    }
+
+    func testFailedDiscoveryAddsWarningAndKeepsUnconfirmedClaims() async throws {
+        let catalog = ApplicationCatalog(
+            spi: FakeSPI(applications: [sampleURL]),
+            dynamicTypeDiscovery: FailingDynamicDiscovery(),
+            infoDictionary: { _ in ["CFBundleDocumentTypes": [["CFBundleTypeExtensions": ["mcpb"]]]] }
+        )
+        _ = try await catalog.loadBaseCatalog(forceRefresh: false)
+        let merged = try await catalog.applyDynamicTypes(await catalog.discoverDynamicTypes())
+        XCTAssertEqual(merged.diagnostics.warnings.count, 1)
+        XCTAssertEqual(merged.applications.first?.documentTypeClaims.first?.contentTypeIdentifiers.count, 1)
+    }
+
     func testRegisteredDynamicTypesIncludeUnavailableAppsAndExcludeUnregisteredCandidates() async throws {
         let registered = "dyn.ah62d4rv4ge80425uqk"
         let unavailable = "dyn.ah62d4rv4ge80e7dxr31086a"
@@ -279,6 +322,10 @@ private struct FakeSPI: PrivateLaunchServicesProviding {
         return schemeHandlers
     }
     func declaredTypeIdentifiers() throws -> [String] { typeIdentifiers }
+}
+
+private struct FailingDynamicDiscovery: DynamicTypeDiscovering {
+    func discover() throws -> [DynamicTypePreference] { throw DynamicTypeDiscoveryError.dumpUnreadable }
 }
 
 private struct FixtureDynamicDiscovery: DynamicTypeDiscovering {

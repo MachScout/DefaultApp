@@ -2,7 +2,10 @@ import Foundation
 import DefaultAppCore
 
 public protocol CLIHandlerServicing: Sendable {
+    /// The complete catalog. Waits several seconds for the Launch Services dump.
     func catalog(forceRefresh: Bool) async throws -> CatalogSnapshot
+    /// Everything except dynamic types, without waiting for the dump.
+    func baseCatalog(forceRefresh: Bool) async throws -> BaseCatalog
     func applications(capableOf association: Association, backend: Backend, role: HandlerRole) async throws -> [ApplicationRecord]
     func defaultApplication(for association: Association, backend: Backend, role: HandlerRole) async throws -> ApplicationRecord?
     func setDefaultApplication(_ application: ApplicationReference, for association: Association,
@@ -75,14 +78,14 @@ public struct CLIApplication: Sendable {
         case .help:
             return CLIOutput.help
         case let .apps(json):
-            let values = try await service.catalog(forceRefresh: false).applications
+            let values = try await applicationSnapshot(json: json, service: service).applications
             return try json ? renderer.json(values) : renderer.applications(values)
         case let .app(value, json):
-            let snapshot = try await service.catalog(forceRefresh: false)
+            let snapshot = try await applicationSnapshot(json: json, service: service)
             let application = try resolveRecord(value, in: snapshot)
             return try json ? renderer.json(application) : renderer.application(application)
         case let .schemes(json):
-            let values = try await service.catalog(forceRefresh: false).urlSchemes
+            let values = try await service.baseCatalog(forceRefresh: false).snapshot.urlSchemes
             return try json ? renderer.json(values) : renderer.schemes(values)
         case let .types(json):
             let values = try await service.catalog(forceRefresh: false).contentTypes
@@ -97,7 +100,7 @@ public struct CLIApplication: Sendable {
             return try json ? renderer.json(value) : renderer.defaultApplication(value)
         case let .set(kind, identifier, app, backend, role):
             let association = try kind.association(identifier: identifier)
-            let snapshot = try await service.catalog(forceRefresh: false)
+            let snapshot = try await service.baseCatalog(forceRefresh: false).snapshot
             let application = try resolveReference(app, in: snapshot)
             await output.writeStderr(CLIOutput.setWarning)
             try await service.setDefaultApplication(application, for: association, backend: backend, role: role)
@@ -106,6 +109,12 @@ public struct CLIApplication: Sendable {
             let diagnostics = try await service.catalog(forceRefresh: true).diagnostics
             return try json ? renderer.json(diagnostics) : renderer.diagnostics(diagnostics)
         }
+    }
+
+    /// Only the JSON output lists an application's dynamic types, which need the complete catalog.
+    private func applicationSnapshot(json: Bool, service: any CLIHandlerServicing) async throws -> CatalogSnapshot {
+        json ? try await service.catalog(forceRefresh: false)
+            : try await service.baseCatalog(forceRefresh: false).snapshot
     }
 
     private func resolveRecord(_ value: String, in snapshot: CatalogSnapshot) throws -> ApplicationRecord {
